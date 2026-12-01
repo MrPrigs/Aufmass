@@ -175,6 +175,15 @@
     .fk-bar { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px calc(14px + env(safe-area-inset-bottom)); color: #fff; font-size: 15px; }
     .fk-ausl { width: 68px; height: 68px; border-radius: 50%; border: 5px solid #fff; background: #e53935; }
     .fk-ausl:active { background: #b71c1c; }
+    #foto-mark { position: fixed; inset: 0; z-index: 10003; background: #111; display: flex; flex-direction: column; }
+    .fm-tools { display: flex; gap: 8px; align-items: center; padding: 8px 10px; flex-wrap: wrap; background: #1a3a5c; }
+    .fm-tools button { border: 2px solid transparent; border-radius: 8px; padding: 8px 12px; font-size: 15px; background: #e8edf3; }
+    .fm-tools button.on { border-color: #f2c200; }
+    .fm-tools .fm-farbe { width: 36px; height: 36px; padding: 0; border: 3px solid #fff; border-radius: 50%; }
+    .fm-tools .fm-farbe.on { border-color: #f2c200; box-shadow: 0 0 0 2px #fff; }
+    .fm-flaeche { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 6px; }
+    .fm-flaeche canvas { max-width: 100%; max-height: 100%; object-fit: contain; }
+    .fm-bar { display: flex; gap: 10px; justify-content: space-between; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); }
     .foto-th {width: 40px; height: 40px; object-fit: cover; border-radius: 6px; border: 1px solid #c5ccd8; cursor: pointer; }
     #foto-lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.88); z-index: 10000; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 12px; }
     #foto-lightbox img { max-width: 96vw; max-height: 78vh; border-radius: 6px; }
@@ -4146,6 +4155,7 @@ function fotoZeige(key, i) {
   if (!lb) { lb = document.createElement('div'); lb.id = 'foto-lightbox'; document.body.appendChild(lb); }
   lb.innerHTML = '<img src="' + FOTOS[key][i] + '" alt="">'
     + '<div class="fl-bar"><button class="btn btn-primary" onclick="fotoZu()">Schließen</button>'
+    + (document.body.classList.contains('angebot-app') ? '' : '<button class="btn btn-secondary" style="font-size:14px;padding:10px 16px;" onclick="fotoMarkieren(\'' + key + '\',' + i + ')">✏ Markieren</button>')
     + '<button class="btn btn-sm-del" style="font-size:14px;padding:10px 16px;" onclick="fotoLoesche(\'' + key + '\',' + i + ')">Foto löschen</button></div>';
   lb.style.display = 'flex';
 }
@@ -4154,10 +4164,98 @@ function fotoLoesche(key, i) {
   if (!confirm('Dieses Foto löschen?')) return;
   FOTOS[key].splice(i, 1); fotoRender(key); fotoZu();
 }
+// Foto markieren: Stift, Pfeil, Text (z. B. Maße). „Speichern“ ersetzt das Foto durch die markierte Fassung.
+function fotoMarkieren(key, i) {
+  fotoZu();
+  const img = new Image();
+  img.onload = () => {
+    const ov = document.createElement('div'); ov.id = 'foto-mark';
+    const farben = ['#e53935', '#1e66d0', '#f2c200', '#111111', '#ffffff'];
+    ov.innerHTML = '<div class="fm-tools"><button type="button" data-w="stift" class="on">✏ Stift</button><button type="button" data-w="pfeil">➚ Pfeil</button><button type="button" data-w="text">T Text</button>'
+      + farben.map((c, n) => '<button type="button" class="fm-farbe' + (n ? '' : ' on') + '" data-c="' + c + '" style="background:' + c + '" aria-label="Farbe"></button>').join('') + '</div>'
+      + '<div class="fm-flaeche"><canvas></canvas></div>'
+      + '<div class="fm-bar"><button type="button" class="btn btn-secondary" id="fm-zurueck">↶ Rückgängig</button><button type="button" class="btn btn-secondary" id="fm-abbruch">Abbrechen</button><button type="button" class="btn btn-primary" id="fm-ok">Speichern</button></div>';
+    document.body.appendChild(ov);
+    const cv = ov.querySelector('canvas'), cx = cv.getContext('2d');
+    cv.width = img.naturalWidth; cv.height = img.naturalHeight;
+    const dick = Math.max(3, cv.width / 170), schrift = Math.max(18, cv.width / 24);
+    let werk = 'stift', farbe = farben[0]; const ops = []; let akt = null;
+    const zeichne = (o) => {
+      cx.strokeStyle = o.c; cx.fillStyle = o.c; cx.lineWidth = dick; cx.lineCap = 'round'; cx.lineJoin = 'round';
+      if (o.t === 'stift') { cx.beginPath(); o.p.forEach((q, n) => n ? cx.lineTo(q[0], q[1]) : cx.moveTo(q[0], q[1])); if (o.p.length === 1) cx.lineTo(o.p[0][0] + 0.1, o.p[0][1]); cx.stroke(); }
+      else if (o.t === 'pfeil') {
+        const [a, b] = o.p, w = Math.atan2(b[1] - a[1], b[0] - a[0]), l = dick * 5;
+        cx.beginPath(); cx.moveTo(a[0], a[1]); cx.lineTo(b[0], b[1]); cx.stroke();
+        cx.beginPath(); cx.moveTo(b[0], b[1]); cx.lineTo(b[0] - l * Math.cos(w - 0.45), b[1] - l * Math.sin(w - 0.45)); cx.lineTo(b[0] - l * Math.cos(w + 0.45), b[1] - l * Math.sin(w + 0.45)); cx.closePath(); cx.fill();
+      } else if (o.t === 'text') {
+        cx.font = 'bold ' + schrift + 'px sans-serif'; cx.textBaseline = 'middle'; cx.lineWidth = schrift / 6;
+        cx.strokeStyle = o.c === '#111111' || o.c === '#e53935' || o.c === '#1e66d0' ? '#ffffff' : '#000000'; cx.strokeText(o.s, o.p[0][0], o.p[0][1]); cx.fillText(o.s, o.p[0][0], o.p[0][1]);
+      }
+    };
+    const neu = () => { cx.drawImage(img, 0, 0); ops.forEach(zeichne); if (akt) zeichne(akt); };
+    const pos = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; };
+    cv.style.touchAction = 'none';
+    cv.onpointerdown = e => {
+      e.preventDefault(); const p = pos(e);
+      if (werk === 'text') { const s = prompt('Text bzw. Maß eintragen:'); if (s) { ops.push({ t: 'text', c: farbe, p: [p], s }); neu(); } return; }
+      cv.setPointerCapture(e.pointerId); akt = { t: werk, c: farbe, p: [p] }; if (werk === 'pfeil') akt.p.push(p); neu();
+    };
+    cv.onpointermove = e => { if (!akt) return; const p = pos(e); if (akt.t === 'stift') akt.p.push(p); else akt.p[1] = p; neu(); };
+    cv.onpointerup = () => { if (akt) { if (akt.t !== 'pfeil' || Math.hypot(akt.p[1][0] - akt.p[0][0], akt.p[1][1] - akt.p[0][1]) > dick * 2) ops.push(akt); akt = null; neu(); } };
+    ov.querySelectorAll('[data-w]').forEach(b => b.onclick = () => { werk = b.dataset.w; ov.querySelectorAll('[data-w]').forEach(x => x.classList.toggle('on', x === b)); });
+    ov.querySelectorAll('[data-c]').forEach(b => b.onclick = () => { farbe = b.dataset.c; ov.querySelectorAll('[data-c]').forEach(x => x.classList.toggle('on', x === b)); });
+    ov.querySelector('#fm-zurueck').onclick = () => { ops.pop(); neu(); };
+    ov.querySelector('#fm-abbruch').onclick = () => { if (!ops.length || confirm('Markierungen verwerfen?')) ov.remove(); };
+    ov.querySelector('#fm-ok').onclick = () => { if (ops.length) { neu(); FOTOS[key][i] = cv.toDataURL('image/jpeg', 0.8); fotoRender(key); } ov.remove(); };
+    neu();
+  };
+  img.src = FOTOS[key][i];
+}
 function fotoMini(key) {
   const f = FOTOS[key] || [];
   return f.length ? '<div class="foto-mini">' + f.slice(0, 4).map(u => '<img src="' + u + '" alt="">').join('') + '</div>' : '';
 }
+
+// ─── Laser-Messgerät (Bluetooth, als Tastatur gekoppelt) ───────────────────────
+// Das Gerät tippt den Messwert ins gewählte Feld; „Enter“ des Geräts springt zum nächsten Maßfeld der Position.
+// Einstellung je Gerät (nicht in der Aufmaß-Datei): sendet das Messgerät Meter oder Millimeter, wird beim Enter in cm umgerechnet.
+const LASER_FOLGE = {
+  f: ['f-iB', 'f-iH', 'f-aB', 'f-aH', 'f-massIA', 'f-massAI', 'f-sohlbi', 'f-sohlba'],
+  ht: ['ht-iB', 'ht-iH', 'ht-aB', 'ht-aH', 'ht-massIA', 'ht-massAI', 'ht-sohlbi', 'ht-sohlba'],
+  rl: ['rl-mB', 'rl-mH'], is: ['is-basisB', 'is-basisH'], zt: ['zt-b', 'zt-h', 'zt-wand']
+};
+function laserEinheit() { try { return localStorage.getItem('aufmass-laser') || 'cm'; } catch (e) { return 'cm'; } }
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || e.isComposing) return;
+  const el = e.target;
+  if (!el || el.tagName !== 'INPUT' || el.type !== 'number') return;
+  const m = /^(f|ht|rl|is|zt)-([A-Za-z]+)-(\d+)$/.exec(el.id); if (!m) return;
+  const folge = LASER_FOLGE[m[1]], key = m[1] + '-' + m[2]; const n = folge.indexOf(key);
+  if (n < 0) return;
+  e.preventDefault();
+  const ein = laserEinheit(), v = parseFloat(String(el.value).replace(',', '.'));
+  if (ein !== 'cm' && !isNaN(v) && el.dataset.laser !== el.value) {
+    el.value = String(Math.round(v * (ein === 'm' ? 100 : 0.1) * 10) / 10); el.dataset.laser = el.value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  for (let k = n + 1; k < folge.length; k++) {
+    const nx = document.getElementById(folge[k] + '-' + m[3]);
+    if (nx && !nx.disabled && nx.offsetParent !== null) { nx.focus(); if (nx.select) nx.select(); return; }
+  }
+  el.blur();
+});
+(function () {
+  const tab = document.getElementById('tab-allgemein'); if (!tab) return;
+  const card = document.createElement('div'); card.className = 'card';
+  card.innerHTML = '<div class="card-header">Laser-Messgerät (Bluetooth)</div><div class="card-body">'
+    + '<p style="font-size:13px;margin:0 0 8px;">Messgerät wie eine Tastatur mit dem Tablet/Handy koppeln, ein Maßfeld antippen und messen: Der Wert wird eingetragen, die Enter-Taste des Geräts springt zum nächsten Maßfeld der Position.</p>'
+    + '<label style="font-size:13px;">Das Messgerät sendet Werte in: <select id="modus-laser"><option value="cm">Zentimeter (wie angezeigt)</option><option value="m">Meter (z. B. 1,234)</option><option value="mm">Millimeter (z. B. 1234)</option></select></label>'
+    + '<p style="font-size:12px;color:#666;margin:8px 0 0;">Gilt nur für dieses Gerät und wird nicht in der Aufmaß-Datei gespeichert. Prüfen Sie die Einstellung einmal mit einer Messung.</p></div>';
+  tab.insertBefore(card, tab.lastElementChild);
+  const s = card.querySelector('#modus-laser'); s.value = laserEinheit();
+  s.onchange = () => { try { localStorage.setItem('aufmass-laser', s.value); } catch (e) {} };
+})();
+
 
 
 // ═══════════════════════════════════════════════════════════════════════════
