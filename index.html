@@ -4170,7 +4170,7 @@ const SB_ZEILEN = 'tr.fpos, tr.htpos, tr.rlpos, tr.ispos, tr.ztpos';
 let sbBereit = false, sbTimer = null, sbWiederherstellt = false;
 
 
-function sbErfassen() {
+function sbErfassen(ohneFotos) {
   const general = {}, zeilenFelder = {};
   document.querySelectorAll('input[id], select[id], textarea[id]').forEach(el => {
     if (el.type === 'file' || el.type === 'button' || el.readOnly || /^modus-/.test(el.id)) return;
@@ -4187,7 +4187,8 @@ function sbErfassen() {
   return { v: 1, gespeichert: new Date().toISOString(), kunde: general['g-kunde'] || '',
     zaehler: { f: fCount, ht: htCount, rl: rlCount, is: isCount, zt: ztCount },
     zeilen: { f: ids('tr.fpos', 'fpos-'), ht: ids('tr.htpos', 'htpos-'), zt: ids('tr.ztpos', 'ztpos-'), rl, is },
-    general, zeilenFelder, fotos: JSON.parse(JSON.stringify(Object.fromEntries(Object.entries(FOTOS).filter(([k]) => document.getElementById('fotot-' + k))))) };
+    general, zeilenFelder, ...(ohneFotos ? { fotoKeys: Object.keys(FOTOS).filter(k => FOTOS[k].length && document.getElementById('fotot-' + k)) }
+      : { fotos: Object.fromEntries(Object.entries(FOTOS).filter(([k]) => document.getElementById('fotot-' + k))) }) };
 }
 
 function sbSetze(id, val, mitEvents) {
@@ -4246,15 +4247,50 @@ async function sbIdbSet(k, v) { const d = await sbDb(); return new Promise((ok, 
 async function sbIdbGet(k) { const d = await sbDb(); return new Promise((ok, fail) => { const r = d.transaction('kv').objectStore('kv').get(k); r.onsuccess = () => ok(r.result); r.onerror = () => fail(r.error); }); }
 
 function sbStatus(t, fehler) { const e = document.getElementById('sb-status'); if (e) { e.textContent = t; e.style.color = fehler ? '#d63b2f' : '#2e7d32'; } }
+async function sbIdbDel(k) { const d = await sbDb(); return new Promise((ok, fail) => { const tx = d.transaction('kv', 'readwrite'); tx.objectStore('kv').delete(k); tx.oncomplete = ok; tx.onerror = () => fail(tx.error); }); }
+async function sbIdbKeys() { const d = await sbDb(); return new Promise((ok, fail) => { const r = d.transaction('kv').objectStore('kv').getAllKeys(); r.onsuccess = () => ok(r.result); r.onerror = () => fail(r.error); }); }
+// Fotos liegen einzeln im Zwischenspeicher (Schlüssel 'foto:<Position>') und werden nur neu geschrieben, wenn sich die Fotos der Position geändert haben
+const FOTO_SIG = {};
+async function sbFotosSpeichern() {
+  const aktuell = Object.entries(FOTOS).filter(([k, a]) => a.length && document.getElementById('fotot-' + k));
+  const keys = new Set(aktuell.map(([k]) => k));
+  for (const [k, a] of aktuell) {
+    const sig = a.map(u => u.length).join(',');
+    if (FOTO_SIG[k] !== sig) { await sbIdbSet('foto:' + k, a); FOTO_SIG[k] = sig; }
+  }
+  for (const k of await sbIdbKeys()) if (typeof k === 'string' && k.startsWith('foto:') && !keys.has(k.slice(5))) { await sbIdbDel(k); delete FOTO_SIG[k.slice(5)]; }
+}
+async function sbFotosLaden(S) {
+  if (S && !S.fotos && Array.isArray(S.fotoKeys)) {
+    S.fotos = {};
+    for (const k of S.fotoKeys) { const a = await sbIdbGet('foto:' + k); if (a) S.fotos[k] = a; }
+  }
+}
+let sbGeaendert = false;
 async function sbSpeichern() {
   if (!sbBereit || sbWiederherstellt) return;
   try {
-    const S = sbErfassen();
-    await sbIdbSet('stand', JSON.stringify(S));
+    await sbFotosSpeichern();                              // zuerst die Fotos, damit der Stand nie auf fehlende Fotos zeigt
+    await sbIdbSet('stand', JSON.stringify(sbErfassen(true)));
     sbStatus('Automatisch gesichert um ' + new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }));
   } catch (e) { console.error('Autosicherung', e); sbStatus('Automatische Sicherung nicht möglich – bitte „Als Datei sichern“ nutzen', true); }
 }
-function sbPlanen() { if (sbTimer) clearTimeout(sbTimer); sbTimer = setTimeout(sbSpeichern, 1200); }
+function sbPlanen() { sbGeaendert = true; sbDateiHinweis(); if (sbTimer) clearTimeout(sbTimer); sbTimer = setTimeout(sbSpeichern, 1200); }
+// Hinweis, wenn heute noch keine Datei gesichert wurde oder seit der letzten Dateisicherung etwas geändert wurde
+function sbDateiGesichert() {
+  try { localStorage.setItem('aufmass-dateisicherung', new Date().toISOString()); } catch (e) {}
+  sbGeaendert = false; sbDateiHinweis();
+}
+function sbDateiHinweis() {
+  const el = document.getElementById('sb-datei'); if (!el) return;
+  let z = null; try { z = localStorage.getItem('aufmass-dateisicherung'); } catch (e) {}
+  const d = z ? new Date(z) : null, heute = d && d.toDateString() === new Date().toDateString();
+  const hat = !!document.querySelector(SB_ZEILEN) || !!document.getElementById('g-kunde')?.value;
+  if (!hat) { el.textContent = ''; return; }
+  if (!heute) { el.textContent = '⚠ Heute noch nicht als Datei gesichert (OneDrive / Datei sichern)'; el.style.color = '#b26a00'; }
+  else if (sbGeaendert) { el.textContent = '⚠ Änderungen seit der letzten Dateisicherung um ' + d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }); el.style.color = '#b26a00'; }
+  else { el.textContent = '✓ Als Datei gesichert um ' + d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }); el.style.color = '#2e7d32'; }
+}
 
 // ─── Datei ─────────────────────────────────────────────────────────────────────
 function sbDateiname() {
@@ -4265,13 +4301,14 @@ function sbDatei() {
   const blob = new Blob([JSON.stringify(sbErfassen())], { type: 'application/json' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = sbDateiname();
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  sbDateiGesichert();
 }
 // Teilen-Menü des Geräts (iPad/Android): dort OneDrive und den Zielordner wählen. Ohne Teilen-Funktion: Download.
 async function sbTeilen() {
   const name = sbDateiname();
   const file = new File([JSON.stringify(sbErfassen())], name, { type: 'application/json' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: name }); sbStatus('Zum Teilen übergeben: ' + name); }
+    try { await navigator.share({ files: [file], title: name }); sbStatus('Zum Teilen übergeben: ' + name); sbDateiGesichert(); }
     catch (e) { if (e && e.name !== 'AbortError') { console.error('Teilen', e); sbStatus('Teilen nicht möglich – Datei wurde heruntergeladen', true); sbDatei(); } }
   } else {
     sbDatei();
@@ -4316,6 +4353,7 @@ async function sbNeu() {
     + '<label class="btn btn-secondary" style="display:inline-block;">📂 Sicherung laden<input type="file" accept=".json,application/json" hidden onchange="sbLaden(this)"></label>'
     + '<button class="btn btn-secondary" onclick="sbNeu()">🗑 Neuer Kunde (alles leeren)</button>'
     + '<span id="sb-status" style="font-size:12px;color:#666;"></span></div>'
+    + '<div id="sb-datei" style="font-size:13px;font-weight:600;margin-top:8px;"></div>'
     + '<p style="font-size:12px;color:#666;margin-top:8px;">Alle Eingaben und Fotos werden zusätzlich automatisch im Gerät zwischengespeichert. Nach versehentlichem Neuladen wird der letzte Stand zur Wiederherstellung angeboten. Für die Ablage (z. B. in OneDrive) die Datei sichern.</p></div>';
   tab.insertBefore(card, tab.lastElementChild);
 
@@ -4323,7 +4361,7 @@ async function sbNeu() {
   (async () => {
     let roh = null;
     try { roh = await sbIdbGet('stand'); } catch (e) { sbStatus('Automatische Sicherung in diesem Browser nicht verfügbar', true); sbBereit = true; return; }
-    let S = null; try { S = roh ? JSON.parse(roh) : null; } catch (e) {}
+    let S = null; try { S = roh ? JSON.parse(roh) : null; await sbFotosLaden(S); } catch (e) { console.error('Stand laden', e); }
     const inhalt = S && S.zeilen && (S.zeilen.f.length + S.zeilen.ht.length + S.zeilen.zt.length + S.zeilen.rl.length + S.zeilen.is.length > 0 || S.kunde);
     if (!inhalt) { sbBereit = true; return; }
     if (sessionStorage.getItem('sb-laden') === '1') { sessionStorage.removeItem('sb-laden'); wiederher(S); return; }
@@ -4349,6 +4387,9 @@ async function sbNeu() {
   } else off.textContent = 'Offline-Betrieb: nur wenn die App über ihre Internetadresse geöffnet wird (nicht als lokale Datei).';
   const netz = () => { document.getElementById('offline-status') && (off.dataset.netz = navigator.onLine ? 'online' : 'offline'); sbStatus(navigator.onLine ? (document.getElementById('sb-status').textContent || '') : 'Kein Internet – Eingaben werden im Gerät gespeichert'); };
   window.addEventListener('online', netz); window.addEventListener('offline', netz);
+  // Dauerhaften Speicher anfordern, damit das Gerät den Zwischenspeicher nicht von sich aus räumt
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().then(ok => { if (!ok) off.textContent += ' Hinweis: Das Gerät hat dauerhaften Speicher nicht zugesagt – Dateisicherung nutzen.'; }); } catch (e) {}
+  sbDateiHinweis();
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && sbBereit) sbSpeichern(); });
 })();
 
